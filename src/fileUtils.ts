@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { execFile } from 'child_process';
 import JSZip from 'jszip';
 
 export function getWorkspaceRoot(): string {
@@ -48,11 +49,64 @@ export async function walkDir(
 }
 
 /**
+ * Walk a directory using `git ls-files` so .gitignore rules are respected.
+ * Falls back to the plain walkDir if git isn't available or the dir isn't a repo.
+ */
+export async function walkDirGitAware(
+    dir: string,
+    baseDir: string = dir
+): Promise<Array<{ relativePath: string; absolutePath: string; mtime: number }>> {
+    try {
+        const files = await gitLsFiles(dir);
+        const results: Array<{ relativePath: string; absolutePath: string; mtime: number }> = [];
+
+        for (const relPath of files) {
+            const abs = path.join(dir, relPath);
+            // When called on a subdirectory, make paths relative to baseDir
+            const relativePath = path.relative(baseDir, abs).replace(/\\/g, '/');
+            try {
+                const stat = await fs.stat(abs);
+                results.push({ relativePath, absolutePath: abs, mtime: stat.mtimeMs });
+            } catch {
+                // File listed by git but missing on disk (deleted but staged) — skip
+            }
+        }
+
+        return results;
+    } catch {
+        // git not available or not a repo — fall back
+        return walkDir(dir, baseDir);
+    }
+}
+
+/**
+ * Run `git ls-files` to get tracked + untracked-but-not-ignored files,
+ * relative to the given directory.
+ */
+function gitLsFiles(cwd: string): Promise<string[]> {
+    return new Promise((resolve, reject) => {
+        execFile(
+            'git',
+            ['ls-files', '--cached', '--others', '--exclude-standard'],
+            { cwd, maxBuffer: 10 * 1024 * 1024 },
+            (err, stdout) => {
+                if (err) {
+                    reject(err);
+                    return;
+                }
+                const files = stdout.split('\n').filter(line => line.length > 0);
+                resolve(files);
+            }
+        );
+    });
+}
+
+/**
  * Build a zip buffer from all files under `dirPath`.
  */
 export async function zipDirectory(dirPath: string): Promise<Buffer> {
     const zip = new JSZip();
-    const files = await walkDir(dirPath);
+    const files = await walkDirGitAware(dirPath);
 
     for (const file of files) {
         const content = await fs.readFile(file.absolutePath);

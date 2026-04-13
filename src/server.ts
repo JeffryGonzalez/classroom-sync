@@ -3,7 +3,7 @@ import * as http from 'http';
 import * as fs from 'fs/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import { getPort, getToken } from './config';
-import { getWorkspaceRoot, walkDir, zipDirectory, writeIncomingFile } from './fileUtils';
+import { getWorkspaceRoot, walkDirGitAware, zipDirectory, writeIncomingFile } from './fileUtils';
 import { logActivity } from './logger';
 
 let httpServer: http.Server | null = null;
@@ -42,7 +42,7 @@ export async function startServer(
     app.get('/files', async (req: Request, res: Response) => {
         try {
             const ip = req.socket.remoteAddress ?? 'unknown';
-            const files = await walkDir(root);
+            const files = await walkDirGitAware(root);
             logActivity(ip, 'MANIFEST', '(browsing file list)');
             res.json(files.map(f => ({
                 path: f.relativePath,

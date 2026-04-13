@@ -74,7 +74,7 @@ async function startServer(onStatusChange) {
     app.get('/files', async (req, res) => {
         try {
             const ip = req.socket.remoteAddress ?? 'unknown';
-            const files = await (0, fileUtils_1.walkDir)(root);
+            const files = await (0, fileUtils_1.walkDirGitAware)(root);
             (0, logger_1.logActivity)(ip, 'MANIFEST', '(browsing file list)');
             res.json(files.map(f => ({
                 path: f.relativePath,

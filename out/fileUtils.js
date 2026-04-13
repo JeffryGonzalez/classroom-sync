@@ -40,6 +40,7 @@ exports.getWorkspaceRoot = getWorkspaceRoot;
 exports.toRelativePath = toRelativePath;
 exports.toAbsolutePath = toAbsolutePath;
 exports.walkDir = walkDir;
+exports.walkDirGitAware = walkDirGitAware;
 exports.zipDirectory = zipDirectory;
 exports.previewZipDiff = previewZipDiff;
 exports.extractZip = extractZip;
@@ -48,6 +49,7 @@ exports.writeIncomingFile = writeIncomingFile;
 const vscode = __importStar(require("vscode"));
 const fs = __importStar(require("fs/promises"));
 const path = __importStar(require("path"));
+const child_process_1 = require("child_process");
 const jszip_1 = __importDefault(require("jszip"));
 function getWorkspaceRoot() {
     const folders = vscode.workspace.workspaceFolders;
@@ -86,11 +88,54 @@ async function walkDir(dir, baseDir = dir) {
     return results;
 }
 /**
+ * Walk a directory using `git ls-files` so .gitignore rules are respected.
+ * Falls back to the plain walkDir if git isn't available or the dir isn't a repo.
+ */
+async function walkDirGitAware(dir, baseDir = dir) {
+    try {
+        const files = await gitLsFiles(dir);
+        const results = [];
+        for (const relPath of files) {
+            const abs = path.join(dir, relPath);
+            // When called on a subdirectory, make paths relative to baseDir
+            const relativePath = path.relative(baseDir, abs).replace(/\\/g, '/');
+            try {
+                const stat = await fs.stat(abs);
+                results.push({ relativePath, absolutePath: abs, mtime: stat.mtimeMs });
+            }
+            catch {
+                // File listed by git but missing on disk (deleted but staged) — skip
+            }
+        }
+        return results;
+    }
+    catch {
+        // git not available or not a repo — fall back
+        return walkDir(dir, baseDir);
+    }
+}
+/**
+ * Run `git ls-files` to get tracked + untracked-but-not-ignored files,
+ * relative to the given directory.
+ */
+function gitLsFiles(cwd) {
+    return new Promise((resolve, reject) => {
+        (0, child_process_1.execFile)('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd, maxBuffer: 10 * 1024 * 1024 }, (err, stdout) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            const files = stdout.split('\n').filter(line => line.length > 0);
+            resolve(files);
+        });
+    });
+}
+/**
  * Build a zip buffer from all files under `dirPath`.
  */
 async function zipDirectory(dirPath) {
     const zip = new jszip_1.default();
-    const files = await walkDir(dirPath);
+    const files = await walkDirGitAware(dirPath);
     for (const file of files) {
         const content = await fs.readFile(file.absolutePath);
         zip.file(file.relativePath, content);
