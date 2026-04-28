@@ -12,11 +12,50 @@ export function isRunning(): boolean {
     return httpServer !== null;
 }
 
+/**
+ * Probes localhost:<port> with our auth token to detect a Classroom Sync
+ * server already running in another VS Code window. Returns true only on a
+ * 200 response — anything else (refused, timeout, 401, unrelated server) is
+ * left for the bind step to surface.
+ */
+function probeExistingServer(port: number, token: string): Promise<boolean> {
+    return new Promise(resolve => {
+        const req = http.request(
+            {
+                hostname: '127.0.0.1',
+                port,
+                path: '/files',
+                method: 'GET',
+                headers: token ? { 'x-sync-token': token } : {},
+                timeout: 1000,
+            },
+            res => {
+                res.resume();
+                resolve(res.statusCode === 200);
+            }
+        );
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+            req.destroy();
+            resolve(false);
+        });
+        req.end();
+    });
+}
+
 export async function startServer(
     onStatusChange: (running: boolean) => void
 ): Promise<void> {
     if (httpServer) {
         vscode.window.showWarningMessage('Classroom Sync server is already running.');
+        return;
+    }
+
+    const probePort = getPort();
+    if (await probeExistingServer(probePort, getToken())) {
+        vscode.window.showInformationMessage(
+            `Classroom Sync server is already running on port ${probePort} (another VS Code window). Skipping start.`
+        );
         return;
     }
 
