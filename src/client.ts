@@ -1,27 +1,75 @@
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import * as crypto from 'crypto';
 import * as http from 'http';
 import {
     getInstructorBaseUrl,
+    getAuthMode,
     getToken,
-    getStudentHosts,
     getAlwaysAllowSync,
     setAlwaysAllowSync,
 } from './config';
 import {
-    getWorkspaceRoot,
     toRelativePath,
     toAbsolutePath,
     previewZipDiff,
     extractZip,
+    hashFile,
 } from './fileUtils';
 
-// ---------- Low-level HTTP helpers ----------
+type ManifestFile = { path: string; mtime: number; size: number; hash: string };
+type ManifestDirectory = { path: string };
+type ManifestResponse = { files: ManifestFile[]; directories: ManifestDirectory[] };
 
-function fetchRaw(url: string, token: string): Promise<Buffer> {
+const INSTRUCTOR_DIFF_SCHEME = 'classroom-sync-instructor';
+
+class InstructorDiffProvider implements vscode.TextDocumentContentProvider {
+    private readonly emitter = new vscode.EventEmitter<vscode.Uri>();
+    readonly onDidChange = this.emitter.event;
+    private readonly docs = new Map<string, string>();
+
+    upsert(relativePath: string, content: string): vscode.Uri {
+        const id = crypto.randomUUID();
+        const uri = vscode.Uri.parse(
+            `${INSTRUCTOR_DIFF_SCHEME}:/${encodeURIComponent(relativePath)}?id=${id}`
+        );
+        this.docs.set(uri.toString(), content);
+        this.emitter.fire(uri);
+        return uri;
+    }
+
+    provideTextDocumentContent(uri: vscode.Uri): string {
+        return this.docs.get(uri.toString()) ?? '';
+    }
+}
+
+let diffProvider: InstructorDiffProvider | null = null;
+
+export function registerInstructorDiffProvider(context: vscode.ExtensionContext): void {
+    if (diffProvider) {
+        return;
+    }
+    diffProvider = new InstructorDiffProvider();
+    context.subscriptions.push(
+        vscode.workspace.registerTextDocumentContentProvider(INSTRUCTOR_DIFF_SCHEME, diffProvider)
+    );
+}
+
+function buildHeaders(): Record<string, string> {
+    if (getAuthMode() === 'token') {
+        const token = getToken();
+        if (!token) {
+            throw new Error('Auth mode is token, but no token is configured.');
+        }
+        return { 'x-sync-token': token };
+    }
+    return {};
+}
+
+function fetchRaw(url: string): Promise<Buffer> {
     return new Promise((resolve, reject) => {
-        const req = http.get(url, { headers: { 'x-sync-token': token } }, res => {
+        const req = http.get(url, { headers: buildHeaders() }, res => {
             if (res.statusCode !== 200) {
                 reject(new Error(`HTTP ${res.statusCode} from ${url}`));
                 return;
@@ -34,8 +82,8 @@ function fetchRaw(url: string, token: string): Promise<Buffer> {
     });
 }
 
-async function fetchJson<T>(url: string, token: string): Promise<T> {
-    const buf = await fetchRaw(url, token);
+async function fetchJson<T>(url: string): Promise<T> {
+    const buf = await fetchRaw(url);
     return JSON.parse(buf.toString('utf8')) as T;
 }
 
@@ -47,12 +95,6 @@ function ensureConnected(base: string): void {
     }
 }
 
-// ---------- Confirmation helpers ----------
-
-/**
- * Show a confirmation dialog.
- * Returns true if the user approved (and saves "always allow" if they chose it).
- */
 async function confirmSync(detail: string): Promise<boolean> {
     if (getAlwaysAllowSync()) {
         return true;
@@ -73,52 +115,29 @@ async function confirmSync(detail: string): Promise<boolean> {
     return answer === 'Sync';
 }
 
-// ---------- Public commands ----------
-
-export async function syncFile(uri: vscode.Uri): Promise<void> {
+async function syncFileByRelativePath(relativePath: string): Promise<void> {
     const base = getInstructorBaseUrl();
     ensureConnected(base);
-
-    const token = getToken();
-    const relativePath = toRelativePath(uri.fsPath);
-
-    const confirmed = await confirmSync(
-        `This will overwrite your local copy of:\n  ${relativePath}\nwith the instructor's version.`
-    );
-    if (!confirmed) {
-        return;
-    }
-
-    await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Syncing ${relativePath}…` },
-        async () => {
-            const url = `${base}/files/${encodeURIComponent(relativePath)}`;
-            const content = await fetchRaw(url, token);
-            const dest = toAbsolutePath(relativePath);
-            await fs.mkdir(path.dirname(dest), { recursive: true });
-            await fs.writeFile(dest, content);
-        }
-    );
-
-    vscode.window.showInformationMessage(`Synced: ${relativePath}`);
+    const url = `${base}/files/${encodeURIComponent(relativePath)}`;
+    const content = await fetchRaw(url);
+    const dest = toAbsolutePath(relativePath);
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.writeFile(dest, content);
 }
 
-export async function syncDirectory(uri: vscode.Uri): Promise<void> {
+async function syncDirectoryByRelativePath(relativePath: string): Promise<void> {
     const base = getInstructorBaseUrl();
     ensureConnected(base);
-
-    const token = getToken();
-    const relativePath = toRelativePath(uri.fsPath);
-    const label = relativePath || '(workspace root)';
+    const label = relativePath || '(class root)';
 
     await vscode.window.withProgress(
         {
             location: vscode.ProgressLocation.Notification,
-            title: `Fetching manifest for ${label}…`,
+            title: `Fetching instructor directory for ${label}…`,
         },
         async () => {
             const url = `${base}/dir/${encodeURIComponent(relativePath)}`;
-            const zipBuffer = await fetchRaw(url, token);
+            const zipBuffer = await fetchRaw(url);
 
             const localDir = toAbsolutePath(relativePath);
             const diff = await previewZipDiff(zipBuffer, localDir);
@@ -131,7 +150,7 @@ export async function syncDirectory(uri: vscode.Uri): Promise<void> {
                 lines.push(`Update ${diff.toUpdate.length} file(s)`);
             }
             if (diff.toDelete.length) {
-                lines.push(`Delete ${diff.toDelete.length} file(s): ${diff.toDelete.join(', ')}`);
+                lines.push(`Delete ${diff.toDelete.length} file(s)`);
             }
             if (!lines.length) {
                 vscode.window.showInformationMessage(`${label} is already up to date.`);
@@ -144,115 +163,155 @@ export async function syncDirectory(uri: vscode.Uri): Promise<void> {
                 return;
             }
 
-            await extractZip(zipBuffer, localDir, /* deleteExtras */ diff.toDelete.length > 0);
+            await extractZip(zipBuffer, localDir, diff.toDelete.length > 0);
             vscode.window.showInformationMessage(`Synced: ${label}`);
         }
     );
+}
+
+export async function syncFile(uri: vscode.Uri): Promise<void> {
+    const relativePath = toRelativePath(uri.fsPath);
+    const confirmed = await confirmSync(
+        `This will overwrite your local copy of:\n  ${relativePath}\nwith the instructor's version.`
+    );
+    if (!confirmed) {
+        return;
+    }
+
+    await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Syncing ${relativePath}…` },
+        async () => {
+            await syncFileByRelativePath(relativePath);
+        }
+    );
+    vscode.window.showInformationMessage(`Synced: ${relativePath}`);
+}
+
+export async function syncDirectory(uri: vscode.Uri): Promise<void> {
+    const relativePath = toRelativePath(uri.fsPath);
+    await syncDirectoryByRelativePath(relativePath);
 }
 
 export async function browseInstructorFiles(): Promise<void> {
     const base = getInstructorBaseUrl();
     ensureConnected(base);
 
-    const token = getToken();
-
-    type FileEntry = { path: string; mtime: number };
-
-    const files = await vscode.window.withProgress<FileEntry[]>(
-        { location: vscode.ProgressLocation.Notification, title: 'Fetching instructor file list…' },
-        () => fetchJson<FileEntry[]>(`${base}/files`, token)
+    const manifest = await vscode.window.withProgress<ManifestResponse>(
+        { location: vscode.ProgressLocation.Notification, title: 'Fetching instructor content…' },
+        () => fetchJson<ManifestResponse>(`${base}/manifest`)
     );
 
-    const picked = await vscode.window.showQuickPick(
-        files.map(f => ({
-            label: f.path,
-            description: new Date(f.mtime).toLocaleString(),
-        })),
-        { title: 'Instructor Files — Pick a file to sync', canPickMany: true }
-    );
+    type BrowseItem = vscode.QuickPickItem & {
+        entryType: 'file' | 'directory';
+        relativePath: string;
+    };
 
+    const directoryItems: BrowseItem[] = [];
+    for (const dir of manifest.directories) {
+        const localDir = toAbsolutePath(dir.path);
+        let exists = false;
+        try {
+            const stat = await fs.stat(localDir);
+            exists = stat.isDirectory();
+        } catch {
+            exists = false;
+        }
+        if (!exists) {
+            directoryItems.push({
+                label: `$(folder) ${dir.path}`,
+                description: 'New directory',
+                entryType: 'directory',
+                relativePath: dir.path,
+            });
+        }
+    }
+
+    const fileItems: BrowseItem[] = [];
+    for (const file of manifest.files) {
+        const localFile = toAbsolutePath(file.path);
+        let exists = false;
+        try {
+            const stat = await fs.stat(localFile);
+            exists = stat.isFile();
+            if (exists && stat.size === file.size) {
+                const localHash = await hashFile(localFile);
+                if (localHash === file.hash) {
+                    continue;
+                }
+            }
+        } catch {
+            exists = false;
+        }
+        fileItems.push({
+            label: `$(file) ${file.path}`,
+            description: exists ? 'Changed file' : 'New file',
+            detail: `Modified ${new Date(file.mtime).toLocaleString()}`,
+            entryType: 'file',
+            relativePath: file.path,
+        });
+    }
+
+    const items = [...directoryItems, ...fileItems];
+    if (items.length === 0) {
+        vscode.window.showInformationMessage('No new directories or changed files from instructor.');
+        return;
+    }
+
+    const picked = await vscode.window.showQuickPick<BrowseItem>(items, {
+        title: 'Instructor Content — pick directories/files to sync',
+        canPickMany: true,
+    });
     if (!picked || picked.length === 0) {
         return;
     }
 
-    for (const item of picked) {
-        const relativePath = item.label;
-        const url = `${base}/files/${encodeURIComponent(relativePath)}`;
-        const content = await fetchRaw(url, token);
-        const dest = toAbsolutePath(relativePath);
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, content);
-    }
+    const selectedDirectories = picked
+        .filter(item => item.entryType === 'directory')
+        .map(item => item.relativePath)
+        .sort((a, b) => a.length - b.length);
 
-    vscode.window.showInformationMessage(`Synced ${picked.length} file(s).`);
-}
+    const selectedFiles = picked
+        .filter(item => item.entryType === 'file')
+        .map(item => item.relativePath)
+        .filter(filePath => !selectedDirectories.some(dir => filePath.startsWith(`${dir}/`)));
 
-// ---------- Push (instructor → students) ----------
+    await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Syncing selected content…' },
+        async () => {
+            for (const dir of selectedDirectories) {
+                const url = `${base}/dir/${encodeURIComponent(dir)}`;
+                const zipBuffer = await fetchRaw(url);
+                const localDir = toAbsolutePath(dir);
+                await extractZip(zipBuffer, localDir, false);
+            }
 
-export async function pushFileToStudents(uri: vscode.Uri): Promise<void> {
-    const hosts = getStudentHosts();
-
-    if (hosts.length === 0) {
-        vscode.window.showWarningMessage(
-            'No student hosts configured. Add them to classroomSync.studentHosts in settings.'
-        );
-        return;
-    }
-
-    const token = getToken();
-    const filename = path.basename(uri.fsPath);
-    const content = await fs.readFile(uri.fsPath);
-
-    const results = await Promise.allSettled(
-        hosts.map(host => pushToStudent(host, filename, content, token))
+            for (const file of selectedFiles) {
+                await syncFileByRelativePath(file);
+            }
+        }
     );
 
-    const failed = results.filter(r => r.status === 'rejected');
-    if (failed.length === 0) {
-        vscode.window.showInformationMessage(
-            `Pushed "${filename}" to ${hosts.length} student(s).`
-        );
-    } else {
-        vscode.window.showWarningMessage(
-            `Pushed to ${hosts.length - failed.length}/${hosts.length} students. ` +
-            `${failed.length} failed.`
-        );
-    }
+    vscode.window.showInformationMessage(
+        `Synced ${selectedDirectories.length} director${selectedDirectories.length === 1 ? 'y' : 'ies'} and ${selectedFiles.length} file(s).`
+    );
 }
 
-function pushToStudent(
-    host: string,
-    filename: string,
-    content: Buffer,
-    token: string
-): Promise<void> {
-    return new Promise((resolve, reject) => {
-        const [hostname, portStr] = host.includes(':') ? host.split(':') : [host, '3000'];
-        const port = parseInt(portStr, 10);
+export async function compareWithInstructor(uri: vscode.Uri): Promise<void> {
+    const base = getInstructorBaseUrl();
+    ensureConnected(base);
+    if (!diffProvider) {
+        throw new Error('Diff provider is not initialized.');
+    }
 
-        const options: http.RequestOptions = {
-            hostname,
-            port,
-            path: `/push/${encodeURIComponent(filename)}`,
-            method: 'POST',
-            headers: {
-                'x-sync-token': token,
-                'Content-Type': 'application/octet-stream',
-                'Content-Length': content.length,
-            },
-        };
+    const relativePath = toRelativePath(uri.fsPath);
+    const remote = await fetchRaw(`${base}/files/${encodeURIComponent(relativePath)}`);
 
-        const req = http.request(options, res => {
-            if (res.statusCode === 200) {
-                resolve();
-            } else {
-                reject(new Error(`HTTP ${res.statusCode} from ${host}`));
-            }
-            res.resume(); // drain
-        });
+    if (remote.includes(0)) {
+        throw new Error('Cannot compare binary files in the VS Code text diff viewer.');
+    }
 
-        req.on('error', reject);
-        req.write(content);
-        req.end();
-    });
+    const remoteContent = remote.toString('utf8');
+    const remoteUri = diffProvider.upsert(relativePath, remoteContent);
+    const title = `Instructor ↔ Local: ${relativePath}`;
+    await vscode.commands.executeCommand('vscode.diff', remoteUri, uri, title, { preview: true });
 }

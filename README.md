@@ -1,123 +1,49 @@
 # Classroom Sync
 
-A VS Code extension for live coding sessions. The instructor's machine serves files over HTTP; students pull the files they need with a right-click. The instructor can also push files (lab sheets, instructions, etc.) directly into each student's workspace.
+Classroom Sync is a VS Code extension for students to pull instructor code from a standalone server.
 
----
+## Architecture
 
-## How it works — the two roles
-
-The extension ships as a single `.vsix` and is installed on every VM in the class image. Which role it runs depends on a single environment variable:
-
-| Environment variable | Role |
-|---|---|
-| `CLASSROOM_SYNC_ROLE=instructor` | Instructor mode |
-| *(not set, or anything else)* | Student mode (default) |
-
-Set `CLASSROOM_SYNC_ROLE=instructor` as a **system environment variable** on your instructor VM before class. Student VMs get the extension as-is.
-
----
-
-## Instructor workflow
-
-### Before class
-
-1. Confirm `CLASSROOM_SYNC_ROLE=instructor` is set in your system environment.
-2. Open your course workspace in VS Code.
-3. Open **Settings** (`Ctrl+,`) and set:
-   - `classroomSync.token` — pick any short passphrase (e.g. `bluewhale42`). You'll share this verbally or in the Teams chat at the start of class.
-   - `classroomSync.port` — default is `3000`. Change only if that port is in use.
-   - `classroomSync.studentHosts` — list of student VM IPs and ports for push, e.g. `["10.0.0.5:3000", "10.0.0.6:3000"]`. Can be left empty if you don't use push.
-
-### At the start of class
-
-1. VS Code will **auto-start the sync server** when it opens (because the role is `instructor`). The status bar in the bottom-right will show **$(broadcast) Sync: Serving**.
-2. Post your IP address and token in the Teams chat, like: `10.0.0.4  token: bluewhale42`. Students will connect using these.
-3. If the server ever stops (status bar shows **Sync: Stopped**, yellow background), click it or run **Classroom Sync: Start Instructor Server** from the command palette.
-
-### During class — pushing files to students
-
-When you want to send a file (lab instructions, a PDF, a cheat sheet) to all students:
-
-1. Right-click the file in the Explorer.
-2. Choose **Classroom Sync: Push to Students**.
-3. The extension sends the file to every host in `classroomSync.studentHosts`. A notification confirms success.
-
-Students receive the file at `<workspace>/incoming/<file-slug>/<filename>` and get a pop-up offering to open it. If you push an updated version of the same file later, the old version is automatically renamed with a timestamp (e.g. `lab1-2026-03-22T14-05.pdf`) and the new file lands at the normal name so students always find it in the same place.
-
----
+- **Standalone server** (`standalone-server/`) runs independently of VS Code on the instructor machine.
+- **VS Code extension** is always a client (no instructor/student mode switching).
+- Sync is **pull-only** from instructor to student.
 
 ## Student workflow
 
-### At the start of class (one time per workspace)
+1. Run **Classroom Sync: Connect to Instructor** and enter instructor IP/port (optionally with token query).
+2. Right-click file/folder and run **Sync from Instructor**.
+3. Run **Classroom Sync: Browse Instructor Content** to discover new directories/files and choose what to pull.
+4. Right-click a file and run **Compare with Instructor** to open a VS Code diff view.
 
-1. Open the command palette (`Ctrl+Shift+P`) and run **Classroom Sync: Connect to Instructor**.
-2. Paste what the instructor posted in Teams. You can paste just an IP (`10.0.0.4`) or a full connection string (`10.0.0.4:3000?token=bluewhale42`). The extension parses it and saves everything to your workspace settings.
-3. The status bar shows **$(cloud-download) Sync: Student** — you're ready.
+## Path behavior
 
-You only need to do this once per workspace. The settings are saved to `.vscode/settings.json`.
+All sync paths are resolved against `classroomSync.classRoot` (default `C:\Users\Student\class`), not the currently opened workspace folder. This allows students to open any nested subdirectory while keeping sync paths consistent.
 
-### During class — syncing a single file
-
-If you fall behind and the instructor has moved a file forward:
-
-1. Right-click the file in the Explorer.
-2. Choose **Sync from Instructor**.
-3. A dialog shows what will be overwritten. Confirm to pull the instructor's version.
-4. To skip the confirmation in future syncs, choose **Always Allow** once. (You can reset this in settings: `classroomSync.alwaysAllowSync: false`.)
-
-### During class — syncing a whole folder
-
-If you missed several steps and want to catch up on a whole directory:
-
-1. Right-click the folder in the Explorer.
-2. Choose **Sync from Instructor**.
-3. A dialog shows exactly what will be added, updated, and **deleted** (files in your folder that the instructor doesn't have). Review the list, then confirm.
-4. The extension downloads the directory as a zip and extracts it atomically — either everything lands or nothing does.
-
-### During class — browsing instructor files
-
-If you want to pick specific files rather than sync a whole folder:
-
-1. Run **Classroom Sync: Browse Instructor Files** from the command palette (or click the status bar item).
-2. A searchable list of all files in the instructor's workspace appears, with last-modified times.
-3. Select one or more files and confirm — they are written to the same relative paths in your workspace.
-
-### Receiving pushed files from the instructor
-
-When the instructor pushes a file to you, a notification pops up: *"Instructor pushed a file: incoming/lab1-pdf/lab1.pdf"*. Click **Show File** to open it, or find it in the Explorer under `incoming/`.
-
----
-
-## Settings reference
+## Extension settings
 
 | Setting | Default | Description |
 |---|---|---|
-| `classroomSync.port` | `3000` | Port the instructor server (and student push listener) binds to |
-| `classroomSync.token` | `""` | Shared secret. Every request must include this as the `X-Sync-Token` header |
-| `classroomSync.instructorHost` | `""` | *(Student)* Instructor IP or hostname — set by **Connect to Instructor** |
-| `classroomSync.studentHosts` | `[]` | *(Instructor)* List of `"ip:port"` strings to push to |
-| `classroomSync.alwaysAllowSync` | `false` | Skip confirmation prompts when syncing (per workspace) |
+| `classroomSync.classRoot` | `C:\Users\Student\class` | Base directory for all relative sync paths |
+| `classroomSync.instructorHost` | `""` | Instructor server host/IP |
+| `classroomSync.port` | `3000` | Instructor server port |
+| `classroomSync.authMode` | `"none"` | `none` or `token` |
+| `classroomSync.token` | `""` | Token value used only when `authMode=token` |
+| `classroomSync.alwaysAllowSync` | `false` | Skip sync confirmations |
 
----
+## Standalone instructor server
 
-## Security note
+See `standalone-server/README.md`.
 
-The shared token is a simple secret passed as an HTTP header. It is **not** encrypted in transit. This is intentional and acceptable because all VMs are on a private Azure network and the extension is for classroom use only. Do not expose the server port to the public internet.
+The server:
 
----
+- serves files from configured `CLASS_ROOT`
+- exposes `/manifest`, `/files/*`, and `/dir/*`
+- respects `.gitignore` plus built-in and optional `EXTRA_IGNORE` patterns
+- prints private IP URL candidates at startup (or `HOST_IP` override)
 
-## Building and installing
+## Build extension
 
 ```bash
 npm install
 npm run compile
-npx vsce package   # produces classroom-sync-0.1.0.vsix
 ```
-
-Install on any machine via **Extensions → … → Install from VSIX…** and select the `.vsix` file.
-
----
-
-## Development
-
-Open this folder in VS Code. Use the **Run Extension — Instructor** or **Run Extension — Student** launch configuration (`F5`) to start a development host with the appropriate role. Both configs are in `.vscode/launch.json` — no environment setup needed; the `env` block handles it.

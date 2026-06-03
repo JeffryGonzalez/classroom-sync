@@ -1,35 +1,55 @@
-import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { execFile } from 'child_process';
+import * as crypto from 'crypto';
 import JSZip from 'jszip';
+import { getClassRoot } from './config';
 
-export function getWorkspaceRoot(): string {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!folders || folders.length === 0) {
-        throw new Error('No workspace folder is open.');
+function normalizeToPosix(p: string): string {
+    return p.replace(/\\/g, '/');
+}
+
+function classRootResolved(): string {
+    return path.resolve(getClassRoot());
+}
+
+function assertInsideRoot(root: string, candidate: string): void {
+    const rel = path.relative(root, candidate);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`Path is outside class root: ${candidate}`);
     }
-    return folders[0].uri.fsPath;
+}
+
+export function getClassRootResolved(): string {
+    return classRootResolved();
 }
 
 export function toRelativePath(absolutePath: string): string {
-    const root = getWorkspaceRoot();
-    return path.relative(root, absolutePath).replace(/\\/g, '/');
+    const root = classRootResolved();
+    const resolvedPath = path.resolve(absolutePath);
+    assertInsideRoot(root, resolvedPath);
+    return normalizeToPosix(path.relative(root, resolvedPath));
 }
 
 export function toAbsolutePath(relativePath: string): string {
-    return path.join(getWorkspaceRoot(), relativePath);
+    const root = classRootResolved();
+    const resolvedPath = path.resolve(root, relativePath);
+    assertInsideRoot(root, resolvedPath);
+    return resolvedPath;
 }
 
-/**
- * Recursively walk a directory and return all file paths relative to `baseDir`.
- */
+export type FileStat = {
+    relativePath: string;
+    absolutePath: string;
+    mtime: number;
+    size: number;
+};
+
 export async function walkDir(
     dir: string,
     baseDir: string = dir
-): Promise<Array<{ relativePath: string; absolutePath: string; mtime: number }>> {
+): Promise<FileStat[]> {
     const entries = await fs.readdir(dir, { withFileTypes: true });
-    const results: Array<{ relativePath: string; absolutePath: string; mtime: number }> = [];
+    const results: FileStat[] = [];
 
     for (const entry of entries) {
         const abs = path.join(dir, entry.name);
@@ -38,9 +58,10 @@ export async function walkDir(
         } else if (entry.isFile()) {
             const stat = await fs.stat(abs);
             results.push({
-                relativePath: path.relative(baseDir, abs).replace(/\\/g, '/'),
+                relativePath: normalizeToPosix(path.relative(baseDir, abs)),
                 absolutePath: abs,
                 mtime: stat.mtimeMs,
+                size: stat.size,
             });
         }
     }
@@ -48,94 +69,36 @@ export async function walkDir(
     return results;
 }
 
-/**
- * Walk a directory using `git ls-files` so .gitignore rules are respected.
- * Falls back to the plain walkDir if git isn't available or the dir isn't a repo.
- */
-export async function walkDirGitAware(
-    dir: string,
-    baseDir: string = dir
-): Promise<Array<{ relativePath: string; absolutePath: string; mtime: number }>> {
-    try {
-        const files = await gitLsFiles(dir);
-        const results: Array<{ relativePath: string; absolutePath: string; mtime: number }> = [];
-
-        for (const relPath of files) {
-            const abs = path.join(dir, relPath);
-            // When called on a subdirectory, make paths relative to baseDir
-            const relativePath = path.relative(baseDir, abs).replace(/\\/g, '/');
-            try {
-                const stat = await fs.stat(abs);
-                results.push({ relativePath, absolutePath: abs, mtime: stat.mtimeMs });
-            } catch {
-                // File listed by git but missing on disk (deleted but staged) — skip
-            }
-        }
-
-        return results;
-    } catch {
-        // git not available or not a repo — fall back
-        return walkDir(dir, baseDir);
-    }
+export async function sha256(content: Buffer): Promise<string> {
+    return crypto.createHash('sha256').update(content).digest('hex');
 }
 
-/**
- * Run `git ls-files` to get tracked + untracked-but-not-ignored files,
- * relative to the given directory.
- */
-function gitLsFiles(cwd: string): Promise<string[]> {
-    return new Promise((resolve, reject) => {
-        execFile(
-            'git',
-            ['ls-files', '--cached', '--others', '--exclude-standard'],
-            { cwd, maxBuffer: 10 * 1024 * 1024 },
-            (err, stdout) => {
-                if (err) {
-                    reject(err);
-                    return;
-                }
-                const files = stdout.split('\n').filter(line => line.length > 0);
-                resolve(files);
-            }
-        );
-    });
+export async function hashFile(filePath: string): Promise<string> {
+    const content = await fs.readFile(filePath);
+    return sha256(content);
 }
 
-/**
- * Build a zip buffer from all files under `dirPath`.
- */
-export async function zipDirectory(dirPath: string): Promise<Buffer> {
-    const zip = new JSZip();
-    const files = await walkDirGitAware(dirPath);
-
-    for (const file of files) {
-        const content = await fs.readFile(file.absolutePath);
-        zip.file(file.relativePath, content);
-    }
-
-    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+export async function zipPreviewPaths(zipBuffer: Buffer): Promise<Set<string>> {
+    const zip = await JSZip.loadAsync(zipBuffer);
+    return new Set(
+        Object.keys(zip.files)
+            .filter(name => !zip.files[name].dir)
+            .map(normalizeToPosix)
+    );
 }
 
-/**
- * Extract a zip buffer into `targetDir`, returning a summary of what changed.
- * Existing files are overwritten; files not in the zip are deleted if `deleteExtras` is true.
- *
- * Returns counts for display in the confirmation dialog.
- */
 export async function previewZipDiff(
     zipBuffer: Buffer,
     targetDir: string
 ): Promise<{ toAdd: string[]; toUpdate: string[]; toDelete: string[] }> {
-    const zip = await JSZip.loadAsync(zipBuffer);
-    const incomingPaths = new Set(Object.keys(zip.files).filter(k => !zip.files[k].dir));
+    const incomingPaths = await zipPreviewPaths(zipBuffer);
 
-    // Files currently on disk
     let existing: string[] = [];
     try {
         const walked = await walkDir(targetDir);
         existing = walked.map(f => f.relativePath);
     } catch {
-        // Directory doesn't exist yet — all incoming files are new
+        existing = [];
     }
 
     const existingSet = new Set(existing);
@@ -165,53 +128,10 @@ export async function extractZip(
         if (zipEntry.dir) {
             continue;
         }
-        const dest = path.join(targetDir, relativePath);
+        const normalizedRelPath = normalizeToPosix(relativePath);
+        const dest = path.join(targetDir, normalizedRelPath);
         await fs.mkdir(path.dirname(dest), { recursive: true });
         const content = await zipEntry.async('nodebuffer');
         await fs.writeFile(dest, content);
     }
-}
-
-/**
- * Convert a filename to a slug suitable for use as a directory name.
- * e.g. "Lab 1 - Setup.pdf" → "lab-1---setup-pdf"
- */
-export function slugify(filename: string): string {
-    return filename
-        .toLowerCase()
-        .replace(/\./g, '-')
-        .replace(/[^a-z0-9-]/g, '-')
-        .replace(/-+/g, '-')
-        .replace(/^-|-$/g, '');
-}
-
-/**
- * Write an incoming pushed file to /incoming/<slug>/<filename>,
- * versioning any existing file with a timestamp suffix.
- */
-export async function writeIncomingFile(
-    filename: string,
-    content: Buffer
-): Promise<string> {
-    const root = getWorkspaceRoot();
-    const slug = slugify(filename);
-    const dir = path.join(root, 'incoming', slug);
-    await fs.mkdir(dir, { recursive: true });
-
-    const dest = path.join(dir, filename);
-
-    // If file already exists, rename it with a timestamp before writing new one
-    try {
-        await fs.access(dest);
-        const ext = path.extname(filename);
-        const base = path.basename(filename, ext);
-        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-        const archived = path.join(dir, `${base}-${ts}${ext}`);
-        await fs.rename(dest, archived);
-    } catch {
-        // File didn't exist — nothing to archive
-    }
-
-    await fs.writeFile(dest, content);
-    return dest;
 }

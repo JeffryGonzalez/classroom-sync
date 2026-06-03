@@ -37,129 +37,50 @@ exports.activate = activate;
 exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
 const config_1 = require("./config");
-const config_2 = require("./config");
-const server_1 = require("./server");
 const client_1 = require("./client");
-const logger_1 = require("./logger");
-const fileUtils_1 = require("./fileUtils");
 let statusBarItem;
 async function activate(context) {
-    const role = (0, config_1.getRole)();
-    // Set context key so menus show/hide correctly
-    await vscode.commands.executeCommand('setContext', 'classroomSync.isInstructor', role === 'instructor');
-    await vscode.commands.executeCommand('setContext', 'classroomSync.isStudent', role === 'student');
-    // Logger (instructor only — students don't need it)
-    if (role === 'instructor') {
-        try {
-            (0, logger_1.initLogger)((0, fileUtils_1.getWorkspaceRoot)());
-        }
-        catch {
-            // No workspace open yet; logger will be a no-op
-        }
-    }
-    // Status bar
+    (0, client_1.registerInstructorDiffProvider)(context);
     statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    statusBarItem.command = 'classroomSync.connectToInstructor';
     context.subscriptions.push(statusBarItem);
-    updateStatusBar(role, false);
+    refreshStatusBar();
     statusBarItem.show();
-    const onServerStatusChange = (running) => updateStatusBar(role, running);
-    // --- Instructor commands ---
-    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.startServer', async () => {
-        try {
-            await (0, server_1.startServer)(onServerStatusChange);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Failed to start server: ${err}`);
+    context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
+        if (event.affectsConfiguration('classroomSync.instructorHost') ||
+            event.affectsConfiguration('classroomSync.port')) {
+            refreshStatusBar();
         }
     }));
-    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.stopServer', async () => {
-        try {
-            await (0, server_1.stopServer)(onServerStatusChange);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Failed to stop server: ${err}`);
-        }
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.pushFile', async (uri) => {
-        try {
-            await (0, client_1.pushFileToStudents)(uri);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Push failed: ${err}`);
-        }
-    }));
-    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.showActivityLog', () => {
-        (0, logger_1.showActivityLog)();
-    }));
-    // --- Student commands ---
     context.subscriptions.push(vscode.commands.registerCommand('classroomSync.connectToInstructor', async () => {
-        try {
-            await (0, config_2.connectToInstructor)();
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Connect failed: ${err}`);
-        }
+        await (0, config_1.connectToInstructor)();
+        refreshStatusBar();
     }));
     context.subscriptions.push(vscode.commands.registerCommand('classroomSync.syncFile', async (uri) => {
-        try {
-            await (0, client_1.syncFile)(uri);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Sync failed: ${err}`);
-        }
+        await (0, client_1.syncFile)(uri);
     }));
     context.subscriptions.push(vscode.commands.registerCommand('classroomSync.syncDirectory', async (uri) => {
-        try {
-            await (0, client_1.syncDirectory)(uri);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Sync failed: ${err}`);
-        }
+        await (0, client_1.syncDirectory)(uri);
     }));
     context.subscriptions.push(vscode.commands.registerCommand('classroomSync.browse', async () => {
-        try {
-            await (0, client_1.browseInstructorFiles)();
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Browse failed: ${err}`);
-        }
+        await (0, client_1.browseInstructorFiles)();
     }));
-    // Auto-start server if instructor role
-    if (role === 'instructor') {
-        try {
-            await (0, server_1.startServer)(onServerStatusChange);
-        }
-        catch (err) {
-            vscode.window.showErrorMessage(`Classroom Sync: Could not auto-start server — ${err}`);
-        }
-    }
+    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.compareWithInstructor', async (uri) => {
+        await (0, client_1.compareWithInstructor)(uri);
+    }));
 }
-function deactivate() {
-    (0, logger_1.disposeLogger)();
-    if ((0, server_1.isRunning)()) {
-        return (0, server_1.stopServer)(() => { });
-    }
-}
-function updateStatusBar(role, serverRunning) {
-    if (role === 'instructor') {
-        if (serverRunning) {
-            statusBarItem.text = '$(broadcast) Sync: Serving';
-            statusBarItem.tooltip = 'Classroom Sync — instructor server is running. Click to stop.';
-            statusBarItem.command = 'classroomSync.stopServer';
-            statusBarItem.backgroundColor = undefined;
-        }
-        else {
-            statusBarItem.text = '$(broadcast) Sync: Stopped';
-            statusBarItem.tooltip = 'Classroom Sync — instructor server is stopped. Click to start.';
-            statusBarItem.command = 'classroomSync.startServer';
-            statusBarItem.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-        }
+function deactivate() { }
+function refreshStatusBar() {
+    const instructorHost = (0, config_1.getInstructorHost)().trim();
+    if (instructorHost) {
+        statusBarItem.text = '$(cloud-download) Sync: Connected';
+        statusBarItem.tooltip =
+            'Classroom Sync connected. Click to update connection details.';
     }
     else {
-        statusBarItem.text = '$(cloud-download) Sync: Student';
-        statusBarItem.tooltip = 'Classroom Sync — right-click files in Explorer to sync from instructor.';
-        statusBarItem.command = 'classroomSync.browse';
-        statusBarItem.backgroundColor = undefined;
+        statusBarItem.text = '$(cloud-offline) Sync: Not connected';
+        statusBarItem.tooltip =
+            'Classroom Sync is not connected. Click to configure instructor address.';
     }
 }
 //# sourceMappingURL=extension.js.map

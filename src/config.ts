@@ -1,11 +1,6 @@
 import * as vscode from 'vscode';
 
-export type Role = 'instructor' | 'student';
-
-export function getRole(): Role {
-    const envRole = process.env.CLASSROOM_SYNC_ROLE?.toLowerCase();
-    return envRole === 'instructor' ? 'instructor' : 'student';
-}
+export type AuthMode = 'none' | 'token';
 
 function cfg() {
     return vscode.workspace.getConfiguration('classroomSync');
@@ -19,12 +14,16 @@ export function getToken(): string {
     return cfg().get<string>('token', '');
 }
 
-export function getInstructorHost(): string {
-    return cfg().get<string>('instructorHost', '');
+export function getAuthMode(): AuthMode {
+    return cfg().get<AuthMode>('authMode', 'none');
 }
 
-export function getStudentHosts(): string[] {
-    return cfg().get<string[]>('studentHosts', []);
+export function getClassRoot(): string {
+    return cfg().get<string>('classRoot', 'C:\\Users\\Student\\class');
+}
+
+export function getInstructorHost(): string {
+    return cfg().get<string>('instructorHost', '');
 }
 
 export function getAlwaysAllowSync(): boolean {
@@ -48,7 +47,7 @@ export function getInstructorBaseUrl(): string {
 export async function connectToInstructor(): Promise<void> {
     const input = await vscode.window.showInputBox({
         title: 'Connect to Instructor',
-        prompt: 'Paste the instructor connection string  (e.g. 10.0.0.4  or  10.0.0.4:3000?token=abc)',
+        prompt: 'Paste instructor address (e.g. 10.0.0.4 or 10.0.0.4:3000?token=abc)',
         ignoreFocusOut: true,
     });
 
@@ -79,9 +78,12 @@ export async function connectToInstructor(): Promise<void> {
     await config.update('port', port, vscode.ConfigurationTarget.Workspace);
     if (token) {
         await config.update('token', token, vscode.ConfigurationTarget.Workspace);
+        await config.update('authMode', 'token', vscode.ConfigurationTarget.Workspace);
     }
 
-    const tokenMsg = token ? ' Token saved.' : ' (No token in string — enter it manually in settings if required.)';
+    const tokenMsg = token
+        ? ' Token saved and auth mode set to token.'
+        : ' Auth mode remains unchanged.';
     vscode.window.showInformationMessage(
         `Connected to instructor at ${host}:${port}.${tokenMsg}`
     );
