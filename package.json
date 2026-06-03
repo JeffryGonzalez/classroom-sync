@@ -16,18 +16,10 @@
   "main": "./out/extension.js",
   "contributes": {
     "commands": [
-      {
-        "command": "classroomSync.startServer",
-        "title": "Classroom Sync: Start Instructor Server"
-      },
-      {
-        "command": "classroomSync.stopServer",
-        "title": "Classroom Sync: Stop Instructor Server"
-      },
-      {
-        "command": "classroomSync.connectToInstructor",
-        "title": "Classroom Sync: Connect to Instructor"
-      },
+    {
+      "command": "classroomSync.connectToInstructor",
+      "title": "Classroom Sync: Connect to Instructor"
+    },
       {
         "command": "classroomSync.syncFile",
         "title": "Sync from Instructor"
@@ -38,32 +30,28 @@
       },
       {
         "command": "classroomSync.browse",
-        "title": "Classroom Sync: Browse Instructor Files"
+        "title": "Classroom Sync: Browse Instructor Content"
       },
       {
-        "command": "classroomSync.pushFile",
-        "title": "Classroom Sync: Push to Students"
-      },
-      {
-        "command": "classroomSync.showActivityLog",
-        "title": "Classroom Sync: Show Activity Log"
+        "command": "classroomSync.compareWithInstructor",
+        "title": "Compare with Instructor"
       }
     ],
     "menus": {
       "explorer/context": [
         {
           "command": "classroomSync.syncFile",
-          "when": "!explorerResourceIsFolder && classroomSync.isStudent",
+          "when": "!explorerResourceIsFolder",
           "group": "classroomSync@1"
         },
         {
           "command": "classroomSync.syncDirectory",
-          "when": "explorerResourceIsFolder && classroomSync.isStudent",
+          "when": "explorerResourceIsFolder",
           "group": "classroomSync@1"
         },
         {
-          "command": "classroomSync.pushFile",
-          "when": "classroomSync.isInstructor",
+          "command": "classroomSync.compareWithInstructor",
+          "when": "!explorerResourceIsFolder",
           "group": "classroomSync@1"
         }
       ]
@@ -74,25 +62,31 @@
         "classroomSync.port": {
           "type": "number",
           "default": 3000,
-          "description": "Port the instructor server listens on."
+          "description": "Port the standalone instructor server listens on."
+        },
+        "classroomSync.classRoot": {
+          "type": "string",
+          "default": "C:\\Users\\Student\\class",
+          "description": "Absolute root path used for all sync mapping, regardless of current VS Code workspace folder."
+        },
+        "classroomSync.authMode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "token"
+          ],
+          "default": "none",
+          "description": "Authentication mode for requests to the instructor server."
         },
         "classroomSync.token": {
           "type": "string",
           "default": "",
-          "description": "Shared secret token for authenticating sync requests."
+          "description": "Shared secret token used only when authMode is token."
         },
         "classroomSync.instructorHost": {
           "type": "string",
           "default": "",
-          "description": "Instructor IP or hostname (set by student via Connect to Instructor command)."
-        },
-        "classroomSync.studentHosts": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "description": "List of student IP:port addresses for instructor push."
+          "description": "Instructor server IP or hostname (set by Connect to Instructor command)."
         },
         "classroomSync.alwaysAllowSync": {
           "type": "boolean",
@@ -109,11 +103,9 @@
     "package": "vsce package"
   },
   "dependencies": {
-    "express": "^4.19.2",
     "jszip": "^3.10.1"
   },
   "devDependencies": {
-    "@types/express": "^4.17.21",
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.96.0",
     "typescript": "^5.4.5",

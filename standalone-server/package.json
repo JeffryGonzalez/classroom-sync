@@ -1,0 +1,15 @@
+{
+  "name": "classroom-sync-standalone-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone instructor sync server for Classroom Sync",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ignore": "^7.0.4",
+    "jszip": "^3.10.1"
+  }
+}
