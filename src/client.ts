@@ -15,6 +15,7 @@ import {
     toAbsolutePath,
     previewZipDiff,
     extractZip,
+    zipDirectory,
 } from './fileUtils';
 
 // ---------- Low-level HTTP helpers ----------
@@ -220,12 +221,103 @@ export async function pushFileToStudents(uri: vscode.Uri): Promise<void> {
     }
 }
 
+/**
+ * Push a directory to every student. A student that already has a directory at
+ * the same relative path is skipped entirely — no diffing, no overwriting.
+ * They rename or delete theirs if they want the instructor's copy.
+ */
+export async function pushDirectoryToStudents(uri: vscode.Uri): Promise<void> {
+    const hosts = getStudentHosts();
+
+    if (hosts.length === 0) {
+        vscode.window.showWarningMessage(
+            'No student hosts configured. Add them to classroomSync.studentHosts in settings.'
+        );
+        return;
+    }
+
+    const token = getToken();
+    const relativePath = toRelativePath(uri.fsPath);
+
+    if (!relativePath || relativePath.startsWith('..')) {
+        vscode.window.showErrorMessage(
+            'Only folders inside the workspace can be pushed to students.'
+        );
+        return;
+    }
+
+    const results = await vscode.window.withProgress(
+        {
+            location: vscode.ProgressLocation.Notification,
+            title: `Pushing ${relativePath} to ${hosts.length} student(s)…`,
+        },
+        async () => {
+            const zipBuffer = await zipDirectory(uri.fsPath);
+            return Promise.allSettled(
+                hosts.map(host => pushDirToStudent(host, relativePath, zipBuffer, token))
+            );
+        }
+    );
+
+    const written = results.filter(
+        r => r.status === 'fulfilled' && r.value.written
+    ).length;
+    const skipped = results.filter(
+        r => r.status === 'fulfilled' && !r.value.written
+    ).length;
+    const failed = results.length - written - skipped;
+
+    const parts = [`Pushed "${relativePath}" to ${written} student(s)`];
+    if (skipped > 0) {
+        parts.push(`${skipped} already had it (skipped)`);
+    }
+    if (failed > 0) {
+        parts.push(`${failed} failed`);
+    }
+    const message = parts.join('; ') + '.';
+
+    if (failed > 0) {
+        vscode.window.showWarningMessage(message);
+    } else {
+        vscode.window.showInformationMessage(message);
+    }
+}
+
 function pushToStudent(
     host: string,
     filename: string,
     content: Buffer,
     token: string
 ): Promise<void> {
+    return postToStudent(host, `/push/${encodeURIComponent(filename)}`, content, token)
+        .then(() => undefined);
+}
+
+function pushDirToStudent(
+    host: string,
+    relativePath: string,
+    zipBuffer: Buffer,
+    token: string
+): Promise<{ written: boolean }> {
+    return postToStudent(
+        host,
+        `/push-dir/${encodeURIComponent(relativePath)}`,
+        zipBuffer,
+        token
+    ).then(body => {
+        const parsed = JSON.parse(body.toString('utf8')) as { written?: boolean };
+        // Older student builds answer { ok: true } with no `written` flag; treat
+        // that as a successful write rather than a skip.
+        return { written: parsed.written !== false };
+    });
+}
+
+function postToStudent(
+    host: string,
+    urlPath: string,
+    content: Buffer,
+    token: string
+): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const [hostname, portStr] = host.includes(':') ? host.split(':') : [host, '3000'];
         const port = parseInt(portStr, 10);
@@ -233,7 +325,7 @@ function pushToStudent(
         const options: http.RequestOptions = {
             hostname,
             port,
-            path: `/push/${encodeURIComponent(filename)}`,
+            path: urlPath,
             method: 'POST',
             headers: {
                 'x-sync-token': token,
@@ -243,12 +335,15 @@ function pushToStudent(
         };
 
         const req = http.request(options, res => {
-            if (res.statusCode === 200) {
-                resolve();
-            } else {
-                reject(new Error(`HTTP ${res.statusCode} from ${host}`));
-            }
-            res.resume(); // drain
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+                if (res.statusCode === 200) {
+                    resolve(Buffer.concat(chunks));
+                } else {
+                    reject(new Error(`HTTP ${res.statusCode} from ${host}`));
+                }
+            });
         });
 
         req.on('error', reject);

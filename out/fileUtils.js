@@ -44,6 +44,7 @@ exports.walkDirGitAware = walkDirGitAware;
 exports.zipDirectory = zipDirectory;
 exports.previewZipDiff = previewZipDiff;
 exports.extractZip = extractZip;
+exports.writeIncomingDirectory = writeIncomingDirectory;
 exports.slugify = slugify;
 exports.writeIncomingFile = writeIncomingFile;
 const vscode = __importStar(require("vscode"));
@@ -184,6 +185,32 @@ async function extractZip(zipBuffer, targetDir, deleteExtras) {
         const content = await zipEntry.async('nodebuffer');
         await fs.writeFile(dest, content);
     }
+}
+/**
+ * Write an incoming pushed directory to <workspace>/<relativePath>, but only
+ * if that directory does not already exist. Existing student directories are
+ * never touched or diffed — the student renames or deletes theirs if they
+ * want the instructor's copy.
+ *
+ * Returns the absolute destination and whether anything was written.
+ */
+async function writeIncomingDirectory(relativePath, zipBuffer) {
+    const root = getWorkspaceRoot();
+    const dest = path.resolve(root, relativePath);
+    // Prevent path traversal — the destination must stay inside the workspace,
+    // and must not be the workspace root itself.
+    if (dest === root || !dest.startsWith(root + path.sep)) {
+        throw new Error(`Refusing to write outside the workspace: ${relativePath}`);
+    }
+    try {
+        await fs.access(dest);
+        return { dest, written: false };
+    }
+    catch {
+        // Doesn't exist — safe to write
+    }
+    await extractZip(zipBuffer, dest, /* deleteExtras */ false);
+    return { dest, written: true };
 }
 /**
  * Convert a filename to a slug suitable for use as a directory name.

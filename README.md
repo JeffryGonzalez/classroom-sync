@@ -44,6 +44,22 @@ When you want to send a file (lab instructions, a PDF, a cheat sheet) to all stu
 
 Students receive the file at `<workspace>/incoming/<file-slug>/<filename>` and get a pop-up offering to open it. If you push an updated version of the same file later, the old version is automatically renamed with a timestamp (e.g. `lab1-2026-03-22T14-05.pdf`) and the new file lands at the normal name so students always find it in the same place.
 
+### During class — pushing a folder to students
+
+When you want to hand out a whole directory (a starter project, a lab folder, a solution):
+
+1. Right-click the folder in the Explorer.
+2. Choose **Classroom Sync: Push Folder to Students**.
+3. The folder is zipped and sent to every host in `classroomSync.studentHosts`.
+
+The folder lands in each student's workspace at the **same relative path it has in yours** — push `labs/lab3` and they get `labs/lab3`.
+
+**A push never overwrites.** If a student already has a directory at that path, their copy is left completely alone and that student is reported as skipped — there is no diffing or merging. The notification tells you the split, e.g. *"Pushed "labs/lab3" to 9 student(s); 3 already had it (skipped)."*
+
+A student who wants your version has to make room for it by renaming or deleting their own directory first, then you push again. (Contrast this with **Sync from Instructor**, which the student initiates and which *does* overwrite — that's the tool for catching up on a folder they already have.)
+
+Only folders inside your workspace can be pushed, and the workspace root itself cannot be pushed.
+
 ---
 
 ## Student workflow
@@ -85,6 +101,10 @@ If you want to pick specific files rather than sync a whole folder:
 ### Receiving pushed files from the instructor
 
 When the instructor pushes a file to you, a notification pops up: *"Instructor pushed a file: incoming/lab1-pdf/lab1.pdf"*. Click **Show File** to open it, or find it in the Explorer under `incoming/`.
+
+When the instructor pushes a **folder**, it appears at the same path they have it at (e.g. `labs/lab3/`) and you get *"Instructor pushed a folder: labs/lab3"* with a **Show Folder** button.
+
+If you already have a folder at that path, the push is silently ignored and **your work is never touched or overwritten**. To take the instructor's copy instead, rename or delete your folder and ask them to push again.
 
 ---
 

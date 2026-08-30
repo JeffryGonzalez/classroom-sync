@@ -3,7 +3,13 @@ import * as http from 'http';
 import * as fs from 'fs/promises';
 import express, { Request, Response, NextFunction } from 'express';
 import { getPort, getToken } from './config';
-import { getWorkspaceRoot, walkDirGitAware, zipDirectory, writeIncomingFile } from './fileUtils';
+import {
+    getWorkspaceRoot,
+    walkDirGitAware,
+    zipDirectory,
+    writeIncomingFile,
+    writeIncomingDirectory,
+} from './fileUtils';
 import { logActivity } from './logger';
 
 let httpServer: http.Server | null = null;
@@ -74,8 +80,9 @@ export async function startServer(
         next();
     });
 
-    // Raw body parser for push endpoint
+    // Raw body parsers for the push endpoints
     app.use('/push', express.raw({ type: '*/*', limit: '50mb' }));
+    app.use('/push-dir', express.raw({ type: '*/*', limit: '100mb' }));
 
     // GET /files — manifest of all workspace files
     app.get('/files', async (req: Request, res: Response) => {
@@ -158,6 +165,39 @@ export async function startServer(
             });
 
             res.json({ ok: true, path: rel });
+        } catch (err) {
+            res.status(500).json({ error: String(err) });
+        }
+    });
+
+    // POST /push-dir/:relativePath — instructor pushes a whole directory to a
+    // student. Never overwrites: if the student already has that directory the
+    // push is reported as skipped and nothing on disk is touched.
+    app.post('/push-dir/:relativePath', async (req: Request, res: Response) => {
+        try {
+            const { relativePath } = req.params;
+            const zipBuffer = req.body as Buffer;
+            const { dest, written } = await writeIncomingDirectory(relativePath, zipBuffer);
+            const rel = require('path').relative(root, dest);
+
+            if (!written) {
+                res.json({ ok: true, written: false, path: rel });
+                return;
+            }
+
+            vscode.window.showInformationMessage(
+                `Instructor pushed a folder: ${rel}`,
+                'Show Folder'
+            ).then(choice => {
+                if (choice === 'Show Folder') {
+                    vscode.commands.executeCommand(
+                        'revealInExplorer',
+                        vscode.Uri.file(dest)
+                    );
+                }
+            });
+
+            res.json({ ok: true, written: true, path: rel });
         } catch (err) {
             res.status(500).json({ error: String(err) });
         }

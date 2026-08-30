@@ -50,9 +50,41 @@ let httpServer = null;
 function isRunning() {
     return httpServer !== null;
 }
+/**
+ * Probes localhost:<port> with our auth token to detect a Classroom Sync
+ * server already running in another VS Code window. Returns true only on a
+ * 200 response — anything else (refused, timeout, 401, unrelated server) is
+ * left for the bind step to surface.
+ */
+function probeExistingServer(port, token) {
+    return new Promise(resolve => {
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/files',
+            method: 'GET',
+            headers: token ? { 'x-sync-token': token } : {},
+            timeout: 1000,
+        }, res => {
+            res.resume();
+            resolve(res.statusCode === 200);
+        });
+        req.on('error', () => resolve(false));
+        req.on('timeout', () => {
+            req.destroy();
+            resolve(false);
+        });
+        req.end();
+    });
+}
 async function startServer(onStatusChange) {
     if (httpServer) {
         vscode.window.showWarningMessage('Classroom Sync server is already running.');
+        return;
+    }
+    const probePort = (0, config_1.getPort)();
+    if (await probeExistingServer(probePort, (0, config_1.getToken)())) {
+        vscode.window.showInformationMessage(`Classroom Sync server is already running on port ${probePort} (another VS Code window). Skipping start.`);
         return;
     }
     const app = (0, express_1.default)();
@@ -68,8 +100,9 @@ async function startServer(onStatusChange) {
         }
         next();
     });
-    // Raw body parser for push endpoint
+    // Raw body parsers for the push endpoints
     app.use('/push', express_1.default.raw({ type: '*/*', limit: '50mb' }));
+    app.use('/push-dir', express_1.default.raw({ type: '*/*', limit: '100mb' }));
     // GET /files — manifest of all workspace files
     app.get('/files', async (req, res) => {
         try {
@@ -143,6 +176,30 @@ async function startServer(onStatusChange) {
                 }
             });
             res.json({ ok: true, path: rel });
+        }
+        catch (err) {
+            res.status(500).json({ error: String(err) });
+        }
+    });
+    // POST /push-dir/:relativePath — instructor pushes a whole directory to a
+    // student. Never overwrites: if the student already has that directory the
+    // push is reported as skipped and nothing on disk is touched.
+    app.post('/push-dir/:relativePath', async (req, res) => {
+        try {
+            const { relativePath } = req.params;
+            const zipBuffer = req.body;
+            const { dest, written } = await (0, fileUtils_1.writeIncomingDirectory)(relativePath, zipBuffer);
+            const rel = require('path').relative(root, dest);
+            if (!written) {
+                res.json({ ok: true, written: false, path: rel });
+                return;
+            }
+            vscode.window.showInformationMessage(`Instructor pushed a folder: ${rel}`, 'Show Folder').then(choice => {
+                if (choice === 'Show Folder') {
+                    vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(dest));
+                }
+            });
+            res.json({ ok: true, written: true, path: rel });
         }
         catch (err) {
             res.status(500).json({ error: String(err) });

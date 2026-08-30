@@ -173,6 +173,38 @@ export async function extractZip(
 }
 
 /**
+ * Write an incoming pushed directory to <workspace>/<relativePath>, but only
+ * if that directory does not already exist. Existing student directories are
+ * never touched or diffed — the student renames or deletes theirs if they
+ * want the instructor's copy.
+ *
+ * Returns the absolute destination and whether anything was written.
+ */
+export async function writeIncomingDirectory(
+    relativePath: string,
+    zipBuffer: Buffer
+): Promise<{ dest: string; written: boolean }> {
+    const root = getWorkspaceRoot();
+    const dest = path.resolve(root, relativePath);
+
+    // Prevent path traversal — the destination must stay inside the workspace,
+    // and must not be the workspace root itself.
+    if (dest === root || !dest.startsWith(root + path.sep)) {
+        throw new Error(`Refusing to write outside the workspace: ${relativePath}`);
+    }
+
+    try {
+        await fs.access(dest);
+        return { dest, written: false };
+    } catch {
+        // Doesn't exist — safe to write
+    }
+
+    await extractZip(zipBuffer, dest, /* deleteExtras */ false);
+    return { dest, written: true };
+}
+
+/**
  * Convert a filename to a slug suitable for use as a directory name.
  * e.g. "Lab 1 - Setup.pdf" → "lab-1---setup-pdf"
  */

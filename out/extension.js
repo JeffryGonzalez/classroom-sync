@@ -88,6 +88,14 @@ async function activate(context) {
             vscode.window.showErrorMessage(`Push failed: ${err}`);
         }
     }));
+    context.subscriptions.push(vscode.commands.registerCommand('classroomSync.pushDirectory', async (uri) => {
+        try {
+            await (0, client_1.pushDirectoryToStudents)(uri);
+        }
+        catch (err) {
+            vscode.window.showErrorMessage(`Push failed: ${err}`);
+        }
+    }));
     context.subscriptions.push(vscode.commands.registerCommand('classroomSync.showActivityLog', () => {
         (0, logger_1.showActivityLog)();
     }));

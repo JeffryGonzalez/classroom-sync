@@ -2,7 +2,7 @@
   "name": "classroom-sync",
   "displayName": "Classroom Sync",
   "description": "Instructor-to-student file sync for live coding sessions.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "classroom",
   "engines": {
     "vscode": "^1.96.0"
@@ -45,6 +45,10 @@
         "title": "Classroom Sync: Push to Students"
       },
       {
+        "command": "classroomSync.pushDirectory",
+        "title": "Classroom Sync: Push Folder to Students"
+      },
+      {
         "command": "classroomSync.showActivityLog",
         "title": "Classroom Sync: Show Activity Log"
       }
@@ -63,7 +67,12 @@
         },
         {
           "command": "classroomSync.pushFile",
-          "when": "classroomSync.isInstructor",
+          "when": "!explorerResourceIsFolder && classroomSync.isInstructor",
+          "group": "classroomSync@1"
+        },
+        {
+          "command": "classroomSync.pushDirectory",
+          "when": "explorerResourceIsFolder && classroomSync.isInstructor",
           "group": "classroomSync@1"
         }
       ]

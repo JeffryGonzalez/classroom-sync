@@ -7,6 +7,7 @@ import {
     syncDirectory,
     browseInstructorFiles,
     pushFileToStudents,
+    pushDirectoryToStudents,
 } from './client';
 import { initLogger, disposeLogger, showActivityLog } from './logger';
 import { getWorkspaceRoot } from './fileUtils';
@@ -62,6 +63,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         vscode.commands.registerCommand('classroomSync.pushFile', async (uri: vscode.Uri) => {
             try {
                 await pushFileToStudents(uri);
+            } catch (err) {
+                vscode.window.showErrorMessage(`Push failed: ${err}`);
+            }
+        })
+    );
+
+    context.subscriptions.push(
+        vscode.commands.registerCommand('classroomSync.pushDirectory', async (uri: vscode.Uri) => {
+            try {
+                await pushDirectoryToStudents(uri);
             } catch (err) {
                 vscode.window.showErrorMessage(`Push failed: ${err}`);
             }
